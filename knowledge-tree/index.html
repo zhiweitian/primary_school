@@ -259,6 +259,17 @@
       return !!(s && s.ownLive != null && s.ownLive >= MASTERED);
     }
 
+    // 不能点进去练：手动锁住，或自己熟练度已到 90%。总熟练度里这两种都按 100% 计。
+    function practiceLocked(id, locks) {
+      return locks.has(id) || mastered(PracticeStats.get(id));
+    }
+
+    function overallPoint(id, locks, credit) {
+      if (practiceLocked(id, locks) || credit.has(id)) return 100;
+      const s = PracticeStats.get(id);
+      return s.ownLive == null ? 0 : s.ownLive;
+    }
+
     function laterOf() {
       const kids = {};
       Object.keys(defs).forEach(id => {
@@ -316,8 +327,8 @@
       const live = PracticeStats.get(id);
       const did = passed(live);
       const known = !did && credit.has(id);
-      const full = mastered(live);
       const held = locks.has(id);
+      const full = mastered(live);
       let cls = "card";
       let tag;
       if (!opened(id, credit)) cls += " shut";
@@ -386,11 +397,7 @@
       document.getElementById("stats").textContent = routes.length + " 条路线";
       const live = Object.keys(defs).filter(id => defs[id].app);
       let sum = 0;
-      live.forEach(id => {
-        const s = PracticeStats.get(id);
-        if (mastered(s) || locks.has(id) || credit.has(id)) sum += 100;
-        else sum += s.ownLive == null ? 0 : s.ownLive;
-      });
+      live.forEach(id => { sum += overallPoint(id, locks, credit); });
       const avg = live.length ? +(sum / live.length).toFixed(2) : 0;
       document.getElementById("overallChip").textContent = "总熟练度 " + avg + "%";
     }
