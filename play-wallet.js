@@ -171,6 +171,50 @@
     }
   };
 
+  const EARN_LS = "ps-earn-log";
+  const EARN_MAX = 5;
+
+  function loadEarns() {
+    try {
+      const a = JSON.parse(localStorage.getItem(EARN_LS) || "[]");
+      return Array.isArray(a) ? a : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function practicePage() {
+    return /\/apps\//.test(location.pathname) && !/\/apps\/dino\.html$/.test(location.pathname);
+  }
+
+  function practiceName() {
+    return (document.title || "练习").replace(/[➗✖️]\s*/g, "").trim() || "练习";
+  }
+
+  let earnBase = null;
+
+  function armEarn() {
+    if (!practicePage()) return;
+    earnBase = PlayWallet.get();
+  }
+
+  function flushEarn() {
+    if (!practicePage() || earnBase == null) return;
+    const delta = round(PlayWallet.get() - earnBase);
+    earnBase = PlayWallet.get();
+    if (!delta) return;
+    const a = loadEarns();
+    a.push({ name: practiceName(), delta: delta, at: Date.now() });
+    try { localStorage.setItem(EARN_LS, JSON.stringify(a.slice(-EARN_MAX))); } catch (_) {}
+  }
+
+  PlayWallet.earns = loadEarns;
+  armEarn();
+  window.addEventListener("pagehide", flushEarn);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushEarn();
+  });
+
   global.PlayWallet = PlayWallet;
 
   const stats = global.PracticeStats;

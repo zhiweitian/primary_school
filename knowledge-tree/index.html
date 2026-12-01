@@ -34,7 +34,7 @@
       display: none; position: fixed; inset: 0; z-index: 20;
       background: rgba(0,0,0,0.35); align-items: center; justify-content: center; padding: 1rem;
     }
-    #use-mask { z-index: 21; }
+    #use-mask, #earn-mask { z-index: 21; }
     #lock-mask { z-index: 22; }
     .use-mask.show { display: flex; }
     .use-box {
@@ -159,6 +159,7 @@
       <button class="btn" id="deduct-btn" type="button">扣 5 分</button>
       <button class="btn" id="play-btn" type="button">玩 10 分钟</button>
       <button class="btn" id="use-log" type="button">使用记录</button>
+      <button class="btn" id="earn-log" type="button">最近做题</button>
       <span class="stats" id="stats"></span>
     </div>
   </header>
@@ -169,6 +170,14 @@
       <p class="empty" id="use-empty">还没有花积分玩过</p>
       <ul id="use-list"></ul>
       <button class="btn use-close" id="use-close" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="use-mask" id="earn-mask">
+    <div class="use-box">
+      <h3>最近 5 次做题</h3>
+      <p class="empty" id="earn-empty">还没有做题得分</p>
+      <ul id="earn-list"></ul>
+      <button class="btn use-close" id="earn-close" type="button">关闭</button>
     </div>
   </div>
   <div class="use-mask" id="lock-mask">
@@ -456,6 +465,20 @@
         Math.floor(left / 60000) + ":" + String(Math.floor(left / 1000) % 60).padStart(2, "0");
     }
 
+    function showEarnLog() {
+      const a = (window.PlayWallet && PlayWallet.earns ? PlayWallet.earns() : []).slice().reverse();
+      const empty = document.getElementById("earn-empty");
+      const list = document.getElementById("earn-list");
+      empty.style.display = a.length ? "none" : "block";
+      list.innerHTML = a.map(x => {
+        const n = Number(x.delta) || 0;
+        const sign = n > 0 ? "+" : "";
+        const name = String(x.name || "练习").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+        return "<li>" + name + " · " + sign + n + " 分</li>";
+      }).join("");
+      document.getElementById("earn-mask").classList.add("show");
+    }
+
     function showUseLog() {
       const a = (window.PlayWallet ? PlayWallet.starts() : []).slice().reverse();
       const empty = document.getElementById("use-empty");
@@ -477,6 +500,13 @@
       updateChrome();
     };
     document.getElementById("use-log").onclick = showUseLog;
+    document.getElementById("earn-log").onclick = showEarnLog;
+    document.getElementById("earn-close").onclick = () => {
+      document.getElementById("earn-mask").classList.remove("show");
+    };
+    document.getElementById("earn-mask").onclick = e => {
+      if (e.target.id === "earn-mask") document.getElementById("earn-mask").classList.remove("show");
+    };
     document.getElementById("play-use-log").onclick = showUseLog;
     document.getElementById("use-close").onclick = () => {
       document.getElementById("use-mask").classList.remove("show");
