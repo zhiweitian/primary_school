@@ -474,7 +474,7 @@
         const n = Number(x.delta) || 0;
         const sign = n > 0 ? "+" : "";
         const name = String(x.name || "练习").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-        return "<li>" + name + " · " + sign + n + " 分</li>";
+        return "<li>" + name + " · " + sign + n + " 分 · " + fmtStart(x.at) + "</li>";
       }).join("");
       document.getElementById("earn-mask").classList.add("show");
     }
