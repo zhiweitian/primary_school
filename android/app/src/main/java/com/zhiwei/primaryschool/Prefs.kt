@@ -34,22 +34,37 @@ object Prefs {
         sp().edit().putLong("bal", n.toBits()).apply()
     }
 
-    fun isPlayActive(): Boolean = sp().getBoolean("play", false) && playRemainingMs() > 0
+    fun isPlayFlag(): Boolean = sp().getBoolean("play", false)
+
+    fun isPlayActive(): Boolean = isPlayFlag() && playRemainingMs() > 0
 
     fun playDeadlineRt(): Long = sp().getLong("deadlineRt", 0L)
 
     fun playRemainingMs(): Long {
-        if (!sp().getBoolean("play", false)) return 0L
+        if (!isPlayFlag()) return 0L
         val dl = playDeadlineRt()
-        if (dl > 0L) return max(0L, dl - SystemClock.elapsedRealtime())
-        return max(0L, sp().getLong("remain", 0L))
+        if (dl > 0L) return (dl - SystemClock.elapsedRealtime()).coerceIn(0L, PLAY_MS)
+        return sp().getLong("remain", 0L).coerceIn(0L, PLAY_MS)
     }
 
-    fun startPlay() {
-        logPlayStart()
-        val left = PLAY_MS
+    fun startPlay(durationMs: Long = PLAY_MS, log: Boolean = true) {
+        if (log) logPlayStart()
+        val left = durationMs.coerceIn(1_000L, PLAY_MS)
         sp().edit()
             .putBoolean("play", true)
+            .putLong("remain", left)
+            .putLong("deadlineRt", SystemClock.elapsedRealtime() + left)
+            .apply()
+    }
+
+    fun onBoot() {
+        if (!isPlayFlag()) return
+        val left = sp().getLong("remain", 0L).coerceIn(0L, PLAY_MS)
+        if (left <= 0L) {
+            endPlay()
+            return
+        }
+        sp().edit()
             .putLong("remain", left)
             .putLong("deadlineRt", SystemClock.elapsedRealtime() + left)
             .apply()
@@ -89,6 +104,50 @@ object Prefs {
     fun holdKiosk(): Boolean = sp().getBoolean("holdKiosk", false)
     fun setHoldKiosk(v: Boolean) {
         sp().edit().putBoolean("holdKiosk", v).apply()
+    }
+
+    // Parent unlock: time-limited, measured on elapsedRealtime (resets on reboot -> locked again).
+    const val PARENT_UNLOCK_MS = 15 * 60 * 1000L
+
+    fun parentUnlockRemainingMs(): Long {
+        val until = sp().getLong("parentUntil", 0L)
+        if (until <= 0L) return 0L
+        val left = until - SystemClock.elapsedRealtime()
+        return if (left in 1..PARENT_UNLOCK_MS) left else 0L
+    }
+
+    fun isParentUnlocked(): Boolean = parentUnlockRemainingMs() > 0L
+
+    /** A parent unlock was started but has run out (or the device rebooted). */
+    fun parentUnlockExpired(): Boolean =
+        sp().getLong("parentUntil", 0L) > 0L && parentUnlockRemainingMs() <= 0L
+
+    fun setParentUnlock(ms: Long) {
+        val until = if (ms <= 0L) 0L else SystemClock.elapsedRealtime() + ms.coerceAtMost(PARENT_UNLOCK_MS)
+        sp().edit().putLong("parentUntil", until).apply()
+    }
+
+    // PIN brute-force lockout: 5 wrong tries -> wait 5 minutes.
+    private const val PIN_MAX_FAILS = 5
+    private const val PIN_LOCK_MS = 5 * 60 * 1000L
+
+    fun pinLockedRemainingMs(): Long {
+        val until = sp().getLong("pinLockUntil", 0L)
+        val left = until - System.currentTimeMillis()
+        return if (left in 1..PIN_LOCK_MS) left else 0L
+    }
+
+    fun notePinResult(ok: Boolean) {
+        if (ok) {
+            sp().edit().putInt("pinFails", 0).putLong("pinLockUntil", 0L).apply()
+            return
+        }
+        val fails = sp().getInt("pinFails", 0) + 1
+        val ed = sp().edit().putInt("pinFails", fails)
+        if (fails >= PIN_MAX_FAILS) {
+            ed.putInt("pinFails", 0).putLong("pinLockUntil", System.currentTimeMillis() + PIN_LOCK_MS)
+        }
+        ed.apply()
     }
 
     fun logPlayStart(at: Long = System.currentTimeMillis()) {

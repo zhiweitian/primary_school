@@ -46,6 +46,11 @@ class LauncherActivity : AppCompatActivity() {
     private val uiTick = Handler(Looper.getMainLooper())
     private val uiLoop = object : Runnable {
         override fun run() {
+            if (Prefs.isPlayFlag() && Prefs.playRemainingMs() <= 0L) {
+                Prefs.endPlay()
+                refreshUi()
+                return
+            }
             val play = Prefs.isPlayActive()
             updateBar()
             if (!play && grid.visibility == View.VISIBLE) refreshUi()
@@ -58,7 +63,7 @@ class LauncherActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         KeepAliveService.start(this)
-        Watch.log(this, "Launcher onCreate home=${Perms.homeOn(this)}")
+        Watch.log(this, "Launcher onCreate owner=${Kiosk.isOwner(this)}")
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         setContentView(R.layout.activity_launcher)
@@ -73,7 +78,10 @@ class LauncherActivity : AppCompatActivity() {
         grid.layoutManager = GridLayoutManager(this, 4)
         grid.adapter = adapter
 
-        btnPlay.setOnClickListener { tryPlay() }
+        btnPlay.setOnClickListener {
+            if (Prefs.isPlayActive()) Kiosk.goSystemHome(this)
+            else tryPlay()
+        }
         findViewById<View>(R.id.btnLog).setOnClickListener { showPlayLog() }
         findViewById<View>(R.id.btnParent).setOnClickListener { parentGate() }
 
@@ -164,15 +172,19 @@ class LauncherActivity : AppCompatActivity() {
         if (intent.getBooleanExtra("expired", false)) Prefs.endPlay()
         KeepAliveService.start(this)
         refreshUi()
+        if (intent.getBooleanExtra("testPlay", false) && Prefs.isPlayActive()) {
+            uiTick.postDelayed({ Kiosk.goSystemHome(this) }, 250L)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (Prefs.isPlayFlag() && Prefs.playRemainingMs() <= 0L) Prefs.endPlay()
         KeepAliveService.start(this)
         refreshUi()
         uiTick.removeCallbacks(uiLoop)
         uiTick.post(uiLoop)
-        if (Prefs.holdKiosk()) {
+        if (!Kiosk.isOwner(this) && Prefs.holdKiosk()) {
             if (leftForSettings) {
                 leftForSettings = false
                 stepPerms()
@@ -183,7 +195,7 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        if (Prefs.holdKiosk()) leftForSettings = true
+        if (!Kiosk.isOwner(this) && Prefs.holdKiosk()) leftForSettings = true
         super.onStop()
     }
 
@@ -194,7 +206,11 @@ class LauncherActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (!Prefs.isPlayActive() && web.canGoBack()) {
+        if (Prefs.isPlayActive()) {
+            Kiosk.goSystemHome(this)
+            return
+        }
+        if (web.canGoBack()) {
             web.goBack()
             return
         }
@@ -218,8 +234,8 @@ class LauncherActivity : AppCompatActivity() {
         val b = Prefs.balance()
         barBal.text = "积分 ${trim(b)}"
         val play = Prefs.isPlayActive()
-        btnPlay.isEnabled = !play && b + 1e-9 >= Prefs.POINT_COST
-        btnPlay.text = if (play) "正在玩" else "玩 10 分钟"
+        btnPlay.isEnabled = play || b + 1e-9 >= Prefs.POINT_COST
+        btnPlay.text = if (play) "去平板桌面" else "玩 10 分钟"
         if (play) {
             val ms = Prefs.playRemainingMs()
             barTime.text = "剩余 ${fmt(ms)}"
@@ -255,6 +271,11 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun explainPerms() {
+        // With Device Owner, permissions are granted automatically; never unlock from here.
+        if (Kiosk.isOwner(this)) {
+            Kiosk.grantPerms(this)
+            return
+        }
         askedPerms.clear()
         leftForSettings = false
         Prefs.setHoldKiosk(true)
@@ -316,7 +337,7 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun tryPlay() {
         if (Prefs.isPlayActive()) return
-        if (!Perms.readyForPlay(this)) {
+        if (!Perms.readyForPlay(this) && !Kiosk.isOwner(this)) {
             Toast.makeText(this, "先打开通知权限", Toast.LENGTH_LONG).show()
             explainPerms()
             return
@@ -361,9 +382,11 @@ class LauncherActivity : AppCompatActivity() {
     private fun launchables(): List<ResolveInfo> {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val homes = Kiosk.homePackages(this)
         return pm.queryIntentActivities(intent, 0)
             .filter { it.activityInfo.packageName != packageName }
-            .filter { it.activityInfo.packageName !in Kiosk.homePackages(this) }
+            .filter { it.activityInfo.packageName !in homes }
+            .filter { it.activityInfo.packageName !in Kiosk.SETTINGS_PKGS }
             .sortedBy { it.loadLabel(pm).toString() }
     }
 
@@ -376,6 +399,13 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun askPin(title: String, set: Boolean = false, ok: () -> Unit) {
+        if (!set) {
+            val wait = Prefs.pinLockedRemainingMs()
+            if (wait > 0L) {
+                Toast.makeText(this, "密码错太多次，${(wait / 60000) + 1} 分钟后再试", Toast.LENGTH_LONG).show()
+                return
+            }
+        }
         val box = EditText(this).apply {
             inputType =
                 android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
@@ -393,53 +423,87 @@ class LauncherActivity : AppCompatActivity() {
                     }
                     Prefs.setPin(pin)
                     ok()
-                } else if (Prefs.checkPin(pin)) ok()
-                else Toast.makeText(this, "密码不对", Toast.LENGTH_SHORT).show()
+                } else if (Prefs.checkPin(pin)) {
+                    Prefs.notePinResult(true)
+                    ok()
+                } else {
+                    Prefs.notePinResult(false)
+                    Toast.makeText(this, "密码不对", Toast.LENGTH_SHORT).show()
+                }
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
     private fun parentMenu() {
-        val items = arrayOf(
-            "打开计时权限",
-            "打开系统设置",
-            "赠送 40 分",
-            "改练习网址",
-            "更换家长密码",
-            "结束当前自由时间",
-            "诊断信息"
-        )
+        val owner = Kiosk.isOwner(this)
+        val unlocked = Prefs.isParentUnlocked()
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (owner) {
+            if (unlocked) {
+                val min = (Prefs.parentUnlockRemainingMs() / 60000) + 1
+                actions += "立即重新锁定（还剩约 $min 分钟）" to {
+                    Kiosk.parentRelock(this)
+                    refreshUi()
+                    Toast.makeText(this, "已重新锁定", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                actions += "家长解锁 15 分钟" to {
+                    Kiosk.parentUnlock(this)
+                    refreshUi()
+                    Toast.makeText(this, "已解锁 15 分钟，关屏或到时间自动重新锁定", Toast.LENGTH_LONG).show()
+                    Kiosk.goSystemHome(this)
+                }
+            }
+            actions += "打开系统设置" to {
+                if (!Prefs.isParentUnlocked()) Kiosk.parentUnlock(this)
+                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+            }
+        } else {
+            actions += "打开计时权限" to { explainPerms() }
+            actions += "打开系统设置" to {
+                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+            }
+        }
+        actions += "赠送 40 分" to {
+            Prefs.setBalance(Prefs.balance() + Prefs.POINT_COST)
+            web.evaluateJavascript(
+                "window.PlayWallet&&PlayWallet.add(${Prefs.POINT_COST})",
+                null
+            )
+            updateBar()
+        }
+        actions += "改练习网址" to { editUrl() }
+        actions += "更换家长密码" to { askPin("新的家长密码", set = true) {} }
+        actions += "结束当前自由时间" to {
+            Prefs.endPlay()
+            KeepAliveService.start(this)
+            refreshUi()
+        }
+        actions += "诊断信息" to {
+            AlertDialog.Builder(this)
+                .setTitle("诊断")
+                .setMessage(Watch.dump(this))
+                .setPositiveButton("关闭", null)
+                .show()
+        }
+        if (owner) {
+            actions += "取消设备所有者（彻底解除锁定）" to {
+                AlertDialog.Builder(this)
+                    .setTitle("取消设备所有者？")
+                    .setMessage("取消后将永久解除锁定，恢复普通应用模式；要再锁定需要用电脑重新设置。")
+                    .setPositiveButton("确定取消") { _, _ ->
+                        Kiosk.clearOwner(this)
+                        Toast.makeText(this, "已取消设备所有者", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("再想想", null)
+                    .show()
+            }
+        }
         AlertDialog.Builder(this)
             .setTitle("家长")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> explainPerms()
-                    1 -> {
-                        Kiosk.allowExtra(this, "com.android.settings")
-                        startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
-                    }
-                    2 -> {
-                        Prefs.setBalance(Prefs.balance() + Prefs.POINT_COST)
-                        web.evaluateJavascript(
-                            "window.PlayWallet&&PlayWallet.add(${Prefs.POINT_COST})",
-                            null
-                        )
-                        updateBar()
-                    }
-                    3 -> editUrl()
-                    4 -> askPin("新的家长密码", set = true) {}
-                    5 -> {
-                        Prefs.endPlay()
-                        KeepAliveService.start(this)
-                        refreshUi()
-                    }
-                    6 -> AlertDialog.Builder(this)
-                        .setTitle("诊断")
-                        .setMessage(Watch.dump(this))
-                        .setPositiveButton("关闭", null)
-                        .show()
-                }
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                actions[which].second()
             }
             .setNegativeButton("关闭", null)
             .show()
@@ -488,7 +552,7 @@ class LauncherActivity : AppCompatActivity() {
         @JavascriptInterface
         fun startPlay() {
             runOnUiThread {
-                if (!Perms.readyForPlay(this@LauncherActivity)) {
+                if (!Perms.readyForPlay(this@LauncherActivity) && !Kiosk.isOwner(this@LauncherActivity)) {
                     web.evaluateJavascript(
                         "window.PlayWallet&&PlayWallet.add(${Prefs.POINT_COST})",
                         null
@@ -500,6 +564,12 @@ class LauncherActivity : AppCompatActivity() {
                 if (!Prefs.isPlayActive()) Prefs.startPlay()
                 KeepAliveService.start(this@LauncherActivity)
                 refreshUi()
+                Toast.makeText(
+                    this@LauncherActivity,
+                    "可以玩 10 分钟了，到点会自动回到练习",
+                    Toast.LENGTH_SHORT
+                ).show()
+                uiTick.postDelayed({ Kiosk.goSystemHome(this@LauncherActivity) }, 250L)
             }
         }
     }

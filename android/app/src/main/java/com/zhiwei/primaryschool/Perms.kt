@@ -66,7 +66,6 @@ object Perms {
         if (!usageOn(ctx)) out += "usage"
         if (!batteryOn(ctx)) out += "battery"
         if (!Prefs.sawOem()) out += "oem"
-        if (!homeOn(ctx)) out += "home"
         if (!alarmOn(ctx)) out += "alarm"
         return out
     }

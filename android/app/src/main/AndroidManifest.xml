@@ -47,8 +47,6 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 
@@ -78,6 +76,11 @@
         <receiver
             android:name=".WatchAlarmReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".TestPlayReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
 
         <receiver
             android:name=".BootReceiver"

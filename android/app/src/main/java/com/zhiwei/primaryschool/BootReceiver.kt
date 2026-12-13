@@ -9,10 +9,10 @@ class BootReceiver : BroadcastReceiver() {
         val a = intent.action ?: return
         if (a != Intent.ACTION_BOOT_COMPLETED && a != Intent.ACTION_MY_PACKAGE_REPLACED) return
         Prefs.init(context)
+        if (a == Intent.ACTION_BOOT_COMPLETED) Prefs.onBoot()
         KeepAliveService.start(context)
-        context.startActivity(
-            Intent(context, LauncherActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
+        if (!Prefs.isPlayActive()) {
+            Kiosk.bringStudy(context)
+        }
     }
 }

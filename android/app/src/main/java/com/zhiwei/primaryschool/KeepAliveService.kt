@@ -1,13 +1,12 @@
 package com.zhiwei.primaryschool
 
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -24,7 +23,6 @@ class KeepAliveService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var screenOn = true
     private var lastSec = -1L
-    private var homeWasOn = false
     private var lastBeatLog = 0L
     private var wake: PowerManager.WakeLock? = null
 
@@ -34,6 +32,10 @@ class KeepAliveService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     Prefs.pausePlayClock()
                     screenOn = false
+                    if (Prefs.isParentUnlocked()) {
+                        Watch.log(this@KeepAliveService, "parent unlock ended (screen off)")
+                        Kiosk.parentRelock(this@KeepAliveService)
+                    }
                     if (Prefs.isPlayActive()) armExpire() else cancelExpire()
                     syncWake()
                     show()
@@ -44,6 +46,8 @@ class KeepAliveService : Service() {
                     if (Prefs.isPlayActive()) armExpire()
                     syncWake()
                     show()
+                    handler.removeCallbacks(loop)
+                    handler.post(loop)
                 }
             }
         }
@@ -52,7 +56,13 @@ class KeepAliveService : Service() {
     private val loop = object : Runnable {
         override fun run() {
             tick()
-            handler.postDelayed(this, if (Prefs.isPlayActive()) 400L else 15_000L)
+            val delay = when {
+                Prefs.isPlayActive() -> 400L
+                Prefs.isParentUnlocked() -> 2_000L
+                shouldEnforceStudy() && !isLockTaskLocked() -> 1_000L
+                else -> 15_000L
+            }
+            handler.postDelayed(this, delay)
         }
     }
 
@@ -66,8 +76,7 @@ class KeepAliveService : Service() {
         }
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         screenOn = pm.isInteractive
-        homeWasOn = Perms.homeOn(this)
-        Watch.log(this, "KeepAlive create idle=${idle / 1000}s home=$homeWasOn play=$play bat=${Perms.batteryOn(this)}")
+        Watch.log(this, "KeepAlive create idle=${idle / 1000}s owner=${Kiosk.isOwner(this)} play=$play bat=${Perms.batteryOn(this)}")
         registerReceiver(
             screenRecv,
             IntentFilter().apply {
@@ -88,6 +97,10 @@ class KeepAliveService : Service() {
         when (intent?.action) {
             ACTION_EXPIRE -> expire()
             ACTION_WATCH -> tick()
+            else -> {
+                handler.removeCallbacks(loop)
+                handler.post(loop)
+            }
         }
         return START_STICKY
     }
@@ -108,7 +121,11 @@ class KeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun tick() {
-        if (Prefs.isPlayActive() && Prefs.playRemainingMs() <= 0L) {
+        if (Prefs.parentUnlockExpired()) {
+            Watch.log(this, "parent unlock timed out")
+            Kiosk.parentRelock(this)
+        }
+        if (Prefs.isPlayFlag() && Prefs.playRemainingMs() <= 0L) {
             expire()
             return
         }
@@ -119,9 +136,10 @@ class KeepAliveService : Service() {
                 lastSec = sec
                 show()
             }
-            police()
             armExpire()
             armWatch(this, 12_000L)
+        } else if (shouldEnforceStudy() && !isLockTaskLocked()) {
+            Kiosk.bringStudy(this)
         }
         val now = SystemClock.elapsedRealtime()
         if (now - lastBeatLog > 14_000L) {
@@ -129,15 +147,22 @@ class KeepAliveService : Service() {
             if (!Prefs.isPlayActive()) show()
             Watch.log(
                 this,
-                "beat home=${Perms.homeOn(this)} play=${Prefs.isPlayActive()} bat=${Perms.batteryOn(this)}"
+                "beat owner=${Kiosk.isOwner(this)} locked=${isLockTaskLocked()} play=${Prefs.isPlayActive()} bat=${Perms.batteryOn(this)}"
             )
-            val on = Perms.homeOn(this)
-            if (on != homeWasOn) {
-                homeWasOn = on
-                Watch.log(this, "home changed -> $on")
-            }
             if (!Prefs.isPlayActive()) armWatch(this)
         }
+    }
+
+    private fun shouldEnforceStudy(): Boolean {
+        return !Prefs.isPlayFlag() &&
+            Kiosk.isOwner(this) &&
+            screenOn &&
+            !Prefs.isParentUnlocked()
+    }
+
+    private fun isLockTaskLocked(): Boolean {
+        val am = getSystemService(ActivityManager::class.java) ?: return false
+        return am.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_LOCKED
     }
 
     private fun syncWake() {
@@ -162,32 +187,8 @@ class KeepAliveService : Service() {
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTE_ID, note())
     }
 
-    private fun police() {
-        if (Prefs.holdKiosk() || !Prefs.isPlayActive() || !screenOn) return
-        val top = topPackage() ?: return
-        if (top in Kiosk.homePackages(this)) Kiosk.bringPlayHome(this)
-    }
-
-    private fun topPackage(): String? {
-        val usm = getSystemService(UsageStatsManager::class.java) ?: return null
-        val now = System.currentTimeMillis()
-        return try {
-            val ev = usm.queryEvents(now - 8000, now)
-            val e = UsageEvents.Event()
-            var last: String? = null
-            while (ev.hasNextEvent()) {
-                ev.getNextEvent(e)
-                @Suppress("DEPRECATION")
-                if (e.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) last = e.packageName
-            }
-            last
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun expire() {
-        if (!Prefs.isPlayActive()) {
+        if (!Prefs.isPlayFlag()) {
             startForeground(NOTE_ID, note())
             return
         }
@@ -199,7 +200,8 @@ class KeepAliveService : Service() {
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             )
             .putExtra("expired", true)
         val full = PendingIntent.getActivity(
@@ -214,11 +216,15 @@ class KeepAliveService : Service() {
                 .setContentTitle("时间到了，继续做题")
                 .setContentIntent(full)
                 .setFullScreenIntent(full, true)
+                .setAutoCancel(true)
+                .setTimeoutAfter(5_000L)
                 .build()
         )
         Kiosk.bringStudy(this)
         startForeground(NOTE_ID, note())
         armWatch(this)
+        handler.removeCallbacks(loop)
+        handler.postDelayed(loop, 1_000L)
     }
 
     private fun armExpire() {
@@ -265,7 +271,6 @@ class KeepAliveService : Service() {
     }
 
     private fun note(): Notification {
-        val home = Perms.homeOn(this) || Kiosk.isOwner(this)
         val play = Prefs.isPlayActive()
         val open = PendingIntent.getActivity(
             this, 0,
@@ -281,10 +286,19 @@ class KeepAliveService : Service() {
             .setOnlyAlertOnce(true)
             .setCategory(if (play) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_SERVICE)
         return when {
+            Prefs.isParentUnlocked() -> {
+                val ms = Prefs.parentUnlockRemainingMs()
+                b.setContentTitle("家长已解锁")
+                    .setContentText("到时间或关屏后自动重新锁定")
+                    .setUsesChronometer(true)
+                    .setChronometerCountDown(true)
+                    .setWhen(System.currentTimeMillis() + ms)
+                    .build()
+            }
             play && screenOn -> {
                 val ms = Prefs.playRemainingMs()
                 b.setContentTitle("还可以玩 ${fmt(ms)}")
-                    .setContentText("到点会回到练习")
+                    .setContentText("到点会自动回到练习")
                     .setUsesChronometer(true)
                     .setChronometerCountDown(true)
                     .setWhen(System.currentTimeMillis() + ms)
@@ -292,8 +306,7 @@ class KeepAliveService : Service() {
                     .build()
             }
             play -> b.setContentTitle("计时已暂停").setContentText("亮屏后继续扣时间").build()
-            !home -> b.setContentTitle("默认桌面被改走了").setContentText("点这里，再设成默认桌面").build()
-            else -> b.setContentTitle("小学练习桌面运行中").setContentText("下拉可回到练习").build()
+            else -> b.setContentTitle("小学练习运行中").setContentText("做题攒积分换自由时间").build()
         }
     }
 
