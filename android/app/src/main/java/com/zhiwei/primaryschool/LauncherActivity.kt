@@ -550,6 +550,19 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun hasParentPin(): Boolean = Prefs.hasPin()
+
+        @JavascriptInterface
+        fun checkParentPin(pin: String?): String {
+            if (!Prefs.hasPin()) return "no_pin"
+            val wait = Prefs.pinLockedRemainingMs()
+            if (wait > 0L) return "locked:" + ((wait / 60000) + 1)
+            val ok = Prefs.checkPin((pin ?: "").trim())
+            Prefs.notePinResult(ok)
+            return if (ok) "ok" else "wrong"
+        }
+
+        @JavascriptInterface
         fun startPlay() {
             runOnUiThread {
                 if (!Perms.readyForPlay(this@LauncherActivity) && !Kiosk.isOwner(this@LauncherActivity)) {

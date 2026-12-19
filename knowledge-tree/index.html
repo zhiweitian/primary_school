@@ -107,6 +107,13 @@
     }
     .lock-actions { display: flex; gap: 0.5rem; margin-top: 0.9rem; }
     .lock-actions .btn { flex: 1; }
+    .lock-pin {
+      width: 100%; box-sizing: border-box; margin-top: 0.7rem; padding: 0.5rem 0.65rem;
+      border: 1px solid #d5cfc7; border-radius: 8px; font-size: 0.95rem; text-align: center;
+    }
+    .lock-err {
+      margin: 0.45rem 0 0; font-size: 0.82rem; color: #c62828; min-height: 1.1em;
+    }
     .card .face {
       position: absolute; top: -0.7rem; left: 50%;
       transform: translateX(-50%);
@@ -184,6 +191,8 @@
     <div class="use-box">
       <h3 id="lock-title">锁住这一关</h3>
       <p class="empty" id="lock-text"></p>
+      <input class="lock-pin" id="lock-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="输入家长密码" style="display:none">
+      <p class="lock-err" id="lock-err" style="display:none"></p>
       <div class="lock-actions">
         <button class="btn" id="lock-cancel" type="button">取消</button>
         <button class="btn" id="lock-ok" type="button">锁住</button>
@@ -421,7 +430,6 @@
       const playing = window.PlayWallet && PlayWallet.isPlayActive();
       const left = playing ? PlayWallet.playLeftMs() : 0;
       playBtn.disabled = !playing && w + 1e-9 < cost;
-      document.getElementById("deduct-btn").disabled = w + 1e-9 < 5;
       playBtn.textContent = playing
         ? "剩余 " + Math.floor(left / 60000) + ":" + String(Math.floor(left / 1000) % 60).padStart(2, "0")
         : "玩 10 分钟";
@@ -489,8 +497,8 @@
     }
 
     document.getElementById("deduct-btn").onclick = () => {
-      if (!window.PlayWallet || PlayWallet.get() + 1e-9 < 5) return;
-      PlayWallet.spend(5);
+      if (!window.PlayWallet) return;
+      PlayWallet.add(-5);
       updateChrome();
     };
     document.getElementById("play-btn").onclick = () => {
@@ -515,7 +523,77 @@
       if (e.target.id === "use-mask") document.getElementById("use-mask").classList.remove("show");
     };
 
+    const WEB_PIN_LS = "ps-web-parent-pin";
+    const WEB_PIN_FAIL_LS = "ps-web-pin-fail";
+    const WEB_PIN_LOCK_LS = "ps-web-pin-lock";
+    const WEB_PIN_MAX_FAILS = 5;
+    const WEB_PIN_LOCK_MS = 5 * 60 * 1000;
+
+    function hasNativePinBridge() {
+      return !!(window.PrimarySchool && typeof PrimarySchool.checkParentPin === "function");
+    }
+
+    function fnv1a(str, seed) {
+      let h = seed >>> 0;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return h.toString(16).padStart(8, "0");
+    }
+
+    function hashWebPin(pin) {
+      return fnv1a("ps:" + pin, 0x811c9dc5) + fnv1a(pin + ":lock", 0x9e3779b9);
+    }
+
+    function loadWebPin() {
+      try { return localStorage.getItem(WEB_PIN_LS) || ""; } catch (_) { return ""; }
+    }
+
+    function saveWebPin(pin) {
+      try { localStorage.setItem(WEB_PIN_LS, hashWebPin(pin)); } catch (_) {}
+    }
+
+    function webPinLockedMins() {
+      try {
+        const until = Number(localStorage.getItem(WEB_PIN_LOCK_LS) || 0);
+        const left = until - Date.now();
+        return left > 0 && left <= WEB_PIN_LOCK_MS ? Math.floor(left / 60000) + 1 : 0;
+      } catch (_) { return 0; }
+    }
+
+    function noteWebPinResult(ok) {
+      try {
+        if (ok) {
+          localStorage.removeItem(WEB_PIN_FAIL_LS);
+          localStorage.removeItem(WEB_PIN_LOCK_LS);
+          return;
+        }
+        const fails = (Number(localStorage.getItem(WEB_PIN_FAIL_LS) || 0) || 0) + 1;
+        if (fails >= WEB_PIN_MAX_FAILS) {
+          localStorage.removeItem(WEB_PIN_FAIL_LS);
+          localStorage.setItem(WEB_PIN_LOCK_LS, String(Date.now() + WEB_PIN_LOCK_MS));
+        } else {
+          localStorage.setItem(WEB_PIN_FAIL_LS, String(fails));
+        }
+      } catch (_) {}
+    }
+
     let pendingLock = null;
+    const lockPinEl = document.getElementById("lock-pin");
+    const lockErrEl = document.getElementById("lock-err");
+    function setLockErr(msg) {
+      lockErrEl.textContent = msg || "";
+    }
+    function closeLockModal() {
+      pendingLock = null;
+      lockPinEl.value = "";
+      lockPinEl.style.display = "none";
+      lockErrEl.style.display = "none";
+      setLockErr("");
+      document.getElementById("lock-mask").classList.remove("show");
+    }
+
     document.getElementById("routes").addEventListener("click", e => {
       const btn = e.target.closest(".lock-btn");
       if (!btn) return;
@@ -525,29 +603,101 @@
       const opening = btn.dataset.open === "1";
       pendingLock = { id, opening };
       document.getElementById("lock-title").textContent = opening ? "打开这一关" : "锁住这一关";
-      document.getElementById("lock-text").textContent = opening
-        ? "打开「" + defs[id].name + "」后，可以再点进去练。"
-        : "锁住「" + defs[id].name + "」后，就不能再点进去练。";
       document.getElementById("lock-ok").textContent = opening ? "打开" : "锁住";
-      document.getElementById("lock-mask").classList.add("show");
+      lockPinEl.value = "";
+      setLockErr("");
+      if (opening) {
+        lockPinEl.style.display = "block";
+        lockErrEl.style.display = "block";
+        if (hasNativePinBridge()) {
+          document.getElementById("lock-text").textContent =
+            "打开「" + defs[id].name + "」需要输入家长密码。";
+          lockPinEl.placeholder = "输入家长密码";
+          if (typeof PrimarySchool.hasParentPin === "function" && !PrimarySchool.hasParentPin()) {
+            setLockErr("请先点右上角家长图标设置家长密码");
+          }
+        } else if (!loadWebPin()) {
+          document.getElementById("lock-text").textContent =
+            "打开「" + defs[id].name + "」需要家长密码。首次使用请先设置密码（至少 4 位）：";
+          lockPinEl.placeholder = "设置家长密码（至少 4 位）";
+        } else {
+          document.getElementById("lock-text").textContent =
+            "打开「" + defs[id].name + "」需要输入家长密码。";
+          lockPinEl.placeholder = "输入家长密码";
+        }
+        document.getElementById("lock-mask").classList.add("show");
+        lockPinEl.focus();
+      } else {
+        lockPinEl.style.display = "none";
+        lockErrEl.style.display = "none";
+        document.getElementById("lock-text").textContent =
+          "锁住「" + defs[id].name + "」后，就不能再点进去练。";
+        document.getElementById("lock-mask").classList.add("show");
+      }
     });
-    document.getElementById("lock-cancel").onclick = () => {
-      pendingLock = null;
-      document.getElementById("lock-mask").classList.remove("show");
-    };
+    lockPinEl.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        document.getElementById("lock-ok").click();
+      }
+    });
+    document.getElementById("lock-cancel").onclick = closeLockModal;
     document.getElementById("lock-mask").onclick = e => {
       if (e.target.id !== "lock-mask") return;
-      pendingLock = null;
-      document.getElementById("lock-mask").classList.remove("show");
+      closeLockModal();
     };
     document.getElementById("lock-ok").onclick = () => {
       if (!pendingLock) return;
+      const { id, opening } = pendingLock;
+      if (opening) {
+        const pin = lockPinEl.value.trim();
+        if (hasNativePinBridge()) {
+          const res = String(PrimarySchool.checkParentPin(pin));
+          if (res === "no_pin") {
+            setLockErr("请先点右上角家长图标设置家长密码");
+            return;
+          }
+          if (res.startsWith("locked:")) {
+            setLockErr("密码错太多次，" + res.slice(7) + " 分钟后再试");
+            return;
+          }
+          if (res !== "ok") {
+            setLockErr("密码不对");
+            lockPinEl.value = "";
+            lockPinEl.focus();
+            return;
+          }
+        } else {
+          const waitMins = webPinLockedMins();
+          if (waitMins > 0) {
+            setLockErr("密码错太多次，" + waitMins + " 分钟后再试");
+            return;
+          }
+          const saved = loadWebPin();
+          if (!saved) {
+            if (pin.length < 4) {
+              setLockErr("密码至少 4 位");
+              lockPinEl.focus();
+              return;
+            }
+            saveWebPin(pin);
+          } else if (hashWebPin(pin) !== saved) {
+            noteWebPinResult(false);
+            const nextWait = webPinLockedMins();
+            setLockErr(nextWait > 0 ? "密码错太多次，" + nextWait + " 分钟后再试" : "密码不对");
+            lockPinEl.value = "";
+            lockPinEl.focus();
+            return;
+          } else {
+            noteWebPinResult(true);
+          }
+        }
+      }
       const set = loadLocks();
-      if (pendingLock.opening) set.delete(pendingLock.id);
-      else set.add(pendingLock.id);
+      if (opening) set.delete(id);
+      else set.add(id);
       saveLocks(set);
-      pendingLock = null;
-      document.getElementById("lock-mask").classList.remove("show");
+      closeLockModal();
       renderRoutes();
     };
     setInterval(updateChrome, 1000);

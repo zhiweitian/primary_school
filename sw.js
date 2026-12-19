@@ -1,4 +1,4 @@
-const CACHE = "ps-v67";
+const CACHE = "ps-v69";
 const PRECACHE = [
   "./",
   "./index.html",
